@@ -1,6 +1,6 @@
 import json
 import homeassistant.helpers.config_validation as cv
-from homeassistant.util.temperature import convert as convert_temperature
+from homeassistant.util.unit_conversion import TemperatureConverter
 from .yaml_const import (
     CONFIG_DEVICE_STATUS_TEMPLATE, CONFIG_DEVICE_CONNECTION_TEMPLATE, CONFIG_DEVICE_VALIDATION_TEMPLATE,
     CONFIG_TYPE, CONFIG_DEVICE_CONNECTION, CONFIG_DEVICE_OPERATION_VALUES, CONFIG_DEVICE_OPERATION_VALUE, 
@@ -10,7 +10,7 @@ from .yaml_const import (
 from .connection import (Connection)
 
 from homeassistant.const import (
-    STATE_UNKNOWN, STATE_OFF, STATE_ON, TEMP_CELSIUS, TEMP_FAHRENHEIT, 
+    STATE_UNKNOWN, STATE_OFF, STATE_ON, UnitOfTemperature,
 )
 
 CLIMATE_IP_PROPERTIES = []
@@ -23,14 +23,14 @@ PROPERTY_TYPE_TEMP = 'temperature'
 STATUS_GETTER_JSON = 'json_status'
 
 UNIT_MAP = {
-    'C': TEMP_CELSIUS,
-    'c': TEMP_CELSIUS,
-    'Celsius': TEMP_CELSIUS,
-    'F': TEMP_FAHRENHEIT,
-    'f': TEMP_FAHRENHEIT,
-    'Fahrenheit': TEMP_FAHRENHEIT,
-    TEMP_CELSIUS: TEMP_CELSIUS,
-    TEMP_FAHRENHEIT: TEMP_FAHRENHEIT,
+    'C': UnitOfTemperature.CELSIUS,
+    'c': UnitOfTemperature.CELSIUS,
+    'Celsius': UnitOfTemperature.CELSIUS,
+    'F': UnitOfTemperature.FAHRENHEIT,
+    'f': UnitOfTemperature.FAHRENHEIT,
+    'Fahrenheit': UnitOfTemperature.FAHRENHEIT,
+    UnitOfTemperature.CELSIUS: UnitOfTemperature.CELSIUS,
+    UnitOfTemperature.FAHRENHEIT: UnitOfTemperature.FAHRENHEIT,
 }
 
 test_json = {'Devices':[{'Alarms':[{'alarmType':'Device','code':'FilterAlarm','id':'0','triggeredTime':'2019-02-25T08:46:01'}],'ConfigurationLink':{'href':'/devices/0/configuration'},'Diagnosis':{'diagnosisStart':'Ready'},'EnergyConsumption':{'saveLocation':'/files/usage.db'},'InformationLink':{'href':'/devices/0/information'},'Mode':{'modes':['Auto'],'options':['Comode_Off','Sleep_0','Autoclean_Off','Spi_Off','FilterCleanAlarm_0','OutdoorTemp_63','CoolCapa_35','WarmCapa_40','UsagesDB_254','FilterTime_10000','OptionCode_54458','UpdateAllow_0','FilterAlarmTime_500','Function_15','Volume_100'],'supportedModes':['Cool','Dry','Wind','Auto']},'Operation':{'power':'Off'},'Temperatures':[{'current':22.0,'desired':25.0,'id':'0','maximum':30,'minimum':16,'unit':'Celsius'}],'Wind':{'direction':'Fix','maxSpeedLevel':4,'speedLevel':0},'connected':True,'description':'TP6X_RAC_16K','id':'0','name':'RAC','resources':['Alarms','Configuration','Diagnosis','EnergyConsumption','Information','Mode','Operation','Temperatures','Wind'],'type':'Air_Conditioner','uuid':'C0972729-EB73-0000-0000-000000000000'}]}
@@ -353,7 +353,7 @@ class TemperatureOperation(BasicNumericOperation):
     def __init__(self, name, connection):
         super(TemperatureOperation, self).__init__(name, connection)
         self._unit_template = None
-        self._unit = TEMP_CELSIUS
+        self._unit = UnitOfTemperature.CELSIUS
 
     @staticmethod
     def match_type(type):
@@ -382,7 +382,7 @@ class TemperatureOperation(BasicNumericOperation):
  
     def convert_dev_to_hass(self, dev_value):
         """Convert device state value to HASS."""
-        return convert_temperature(float(dev_value), self._unit, TEMP_CELSIUS)
+        return TemperatureConverter.convert(float(dev_value), self._unit, UnitOfTemperature.CELSIUS)
     
     def convert_hass_to_dev(self, hass_value):
         v =  hass_value
@@ -392,4 +392,4 @@ class TemperatureOperation(BasicNumericOperation):
         if self._max is not None and hass_value > self._max:
             v = self._max
         
-        return convert_temperature(float(v), TEMP_CELSIUS, self._unit)
+        return TemperatureConverter.convert(float(v), UnitOfTemperature.CELSIUS, self._unit)

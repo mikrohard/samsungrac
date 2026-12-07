@@ -7,30 +7,28 @@ https://github.com/SebuZet/samsungrac
 """
 from homeassistant.helpers.config_validation import PLATFORM_SCHEMA
 from homeassistant.exceptions import PlatformNotReady
-from homeassistant.util.temperature import convert as convert_temperature
+from homeassistant.util.unit_conversion import TemperatureConverter
 from homeassistant.helpers.service import extract_entity_ids
 import homeassistant.helpers.entity_component
 import homeassistant.helpers.config_validation as cv
 
 from homeassistant.components.climate.const import (
     ATTR_MAX_TEMP, ATTR_MIN_TEMP,
-    SUPPORT_TARGET_TEMPERATURE, SUPPORT_TARGET_TEMPERATURE_RANGE,
-    SUPPORT_FAN_MODE, SUPPORT_SWING_MODE, SUPPORT_PRESET_MODE,
 )   
 
-from homeassistant.components.climate import (ClimateEntity, DOMAIN,
+from homeassistant.components.climate import (ClimateEntity, ClimateEntityFeature, DOMAIN,
     ATTR_TARGET_TEMP_HIGH, ATTR_TARGET_TEMP_LOW, ATTR_CURRENT_TEMPERATURE,
-    ATTR_SWING_MODE, ATTR_SWING_MODES, ATTR_FAN_MODE, ATTR_FAN_MODES, 
+    ATTR_SWING_MODE, ATTR_SWING_MODES, ATTR_FAN_MODE, ATTR_FAN_MODES,
     ATTR_HVAC_MODE, ATTR_HVAC_MODES, ATTR_PRESET_MODE, ATTR_PRESET_MODES,
     ATTR_HVAC_ACTION
 )
 
 from homeassistant.const import (
-    TEMP_CELSIUS, TEMP_FAHRENHEIT,
     CONF_ACCESS_TOKEN, CONF_TEMPERATURE_UNIT,
     ATTR_TEMPERATURE, ATTR_NAME, ATTR_ENTITY_ID,
-    STATE_OFF, STATE_ON, 
-    CONF_IP_ADDRESS, CONF_TOKEN, CONF_MAC
+    STATE_OFF, STATE_ON,
+    CONF_IP_ADDRESS, CONF_TOKEN, CONF_MAC,
+    UnitOfTemperature,
 )
  
 from .yaml_const import (
@@ -50,16 +48,16 @@ import asyncio
 from .controller import (ATTR_POWER, ClimateController, create_controller)
 
 SUPPORTED_FEATURES_MAP = {
-    ATTR_TEMPERATURE : SUPPORT_TARGET_TEMPERATURE,
-    ATTR_TARGET_TEMP_HIGH : SUPPORT_TARGET_TEMPERATURE_RANGE,
-    ATTR_TARGET_TEMP_LOW : SUPPORT_TARGET_TEMPERATURE_RANGE,
-    ATTR_FAN_MODE : SUPPORT_FAN_MODE,
-    ATTR_SWING_MODE : SUPPORT_SWING_MODE,
-    ATTR_PRESET_MODE : SUPPORT_PRESET_MODE,
+    ATTR_TEMPERATURE : ClimateEntityFeature.TARGET_TEMPERATURE,
+    ATTR_TARGET_TEMP_HIGH : ClimateEntityFeature.TARGET_TEMPERATURE_RANGE,
+    ATTR_TARGET_TEMP_LOW : ClimateEntityFeature.TARGET_TEMPERATURE_RANGE,
+    ATTR_FAN_MODE : ClimateEntityFeature.FAN_MODE,
+    ATTR_SWING_MODE : ClimateEntityFeature.SWING_MODE,
+    ATTR_PRESET_MODE : ClimateEntityFeature.PRESET_MODE,
 }
 
 DEFAULT_CONF_CERT_FILE = 'ac14k_m.pem'
-DEFAULT_CONF_TEMP_UNIT = TEMP_CELSIUS
+DEFAULT_CONF_TEMP_UNIT = UnitOfTemperature.CELSIUS
 DEFAULT_CONF_CONTROLLER = 'yaml'
 
 SCAN_INTERVAL = timedelta(seconds=15)
@@ -125,13 +123,13 @@ async def async_setup_platform(hass, config, async_add_entities, discovery_info=
             update_tasks.append(device.async_update_ha_state(True))
 
         if update_tasks:
-            await asyncio.wait(update_tasks, loop=hass.loop)
+            await asyncio.gather(*update_tasks)
 
     service_schema = device_controller.service_schema_map if device_controller.service_schema_map else {}
     if CLIMATE_IP_DATA in hass.data:
         for dev in hass.data[CLIMATE_IP_DATA][ENTITIES]:
-            if dev.service_schema_map:
-                service_schema.update(dev.service_schema_map)
+            if dev.rac.service_schema_map:
+                service_schema.update(dev.rac.service_schema_map)
 
     if service_schema is not None:
         hass.services.async_register(DOMAIN, SERVICE_SET_CUSTOM_OPERATION, 
@@ -174,14 +172,14 @@ class ClimateIP(ClimateEntity):
         t = self.rac.get_property(ATTR_MIN_TEMP)
         if t is None:
             t = DEFAULT_CLIMATE_IP_TEMP_MIN
-        return convert_temperature(t, TEMP_CELSIUS, self.temperature_unit)
+        return TemperatureConverter.convert(t, UnitOfTemperature.CELSIUS, self.temperature_unit)
 
     @property
     def max_temp(self):
         t = self.rac.get_property(ATTR_MAX_TEMP)
         if t is None:
             t = DEFAULT_CLIMATE_IP_TEMP_MAX
-        return convert_temperature(t, TEMP_CELSIUS, self.temperature_unit)
+        return TemperatureConverter.convert(t, UnitOfTemperature.CELSIUS, self.temperature_unit)
 
     @property
     def should_poll(self):
@@ -212,7 +210,7 @@ class ClimateIP(ClimateEntity):
         return attrs
 
     async def async_update(self):
-        time.sleep(self._update_delay)
+        #time.sleep(self._update_delay)
         _LOGGER.info("async_update")
         self.rac.update_state()
 
@@ -242,7 +240,9 @@ class ClimateIP(ClimateEntity):
 
     @property
     def hvac_mode(self):
-        return self.rac.get_property(ATTR_HVAC_MODE)
+        mode = self.rac.get_property(ATTR_HVAC_MODE)
+        # Return None instead of empty string to avoid HVACMode ValueError
+        return mode if mode else None
 
     @property
     def hvac_modes(self):
@@ -270,14 +270,14 @@ class ClimateIP(ClimateEntity):
 
     def set_temperature(self, **kwargs):
         if kwargs.get(ATTR_TEMPERATURE) is not None:
-            self.rac.set_property(ATTR_TEMPERATURE, convert_temperature(
-                int(kwargs.get(ATTR_TEMPERATURE)), self.temperature_unit, TEMP_CELSIUS))
+            self.rac.set_property(ATTR_TEMPERATURE, TemperatureConverter.convert(
+                int(kwargs.get(ATTR_TEMPERATURE)), self.temperature_unit, UnitOfTemperature.CELSIUS))
         if kwargs.get(ATTR_TARGET_TEMP_HIGH) is not None:
-            self.rac.set_property(ATTR_TARGET_TEMP_HIGH, convert_temperature(
-                int(kwargs.get(ATTR_TARGET_TEMP_HIGH)), self.temperature_unit, TEMP_CELSIUS))
+            self.rac.set_property(ATTR_TARGET_TEMP_HIGH, TemperatureConverter.convert(
+                int(kwargs.get(ATTR_TARGET_TEMP_HIGH)), self.temperature_unit, UnitOfTemperature.CELSIUS))
         if kwargs.get(ATTR_TARGET_TEMP_LOW) is not None:
-            self.rac.set_property(ATTR_TARGET_TEMP_LOW, convert_temperature(
-                int(kwargs.get(ATTR_TARGET_TEMP_LOW)), self.temperature_unit, TEMP_CELSIUS))
+            self.rac.set_property(ATTR_TARGET_TEMP_LOW, TemperatureConverter.convert(
+                int(kwargs.get(ATTR_TARGET_TEMP_LOW)), self.temperature_unit, UnitOfTemperature.CELSIUS))
         self.schedule_update_ha_state(True)
 
     def set_swing_mode(self, swing_mode):
