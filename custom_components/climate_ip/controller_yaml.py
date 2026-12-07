@@ -187,7 +187,10 @@ class YamlController(ClimateController):
         debug = self._debug
         self._logger.info("Updating state...")
         if self._state_getter is not None:
-            self._attributes = { ATTR_NAME : self.name }
+            # Build the new attributes off to the side and swap them in at the
+            # end: this runs in an executor thread, and the event loop reads
+            # _attributes (e.g. hvac_modes for service validation) meanwhile.
+            attrs = { ATTR_NAME : self.name }
             self._logger.info("Updating getter...")
             self._state_getter.update_state(self._state_getter.value, debug)
             device_state = self._state_getter.value
@@ -195,20 +198,21 @@ class YamlController(ClimateController):
             if device_state is None and self._retries_count > 0:
                 --self._retries_count
                 device_state = self._last_device_state
-                self._attributes['failed_retries'] = CONST_MAX_GET_STATUS_RETRIES - --self._retries_count
+                attrs['failed_retries'] = CONST_MAX_GET_STATUS_RETRIES - --self._retries_count
             else:
                 self._retries_count = CONST_MAX_GET_STATUS_RETRIES
                 self._last_device_state = device_state
             if debug:
-                self._attributes.update(self._state_getter.state_attributes)
+                attrs.update(self._state_getter.state_attributes)
             self._logger.info("Updating operations...")
             for op in self._operations.values():
                 op.update_state(device_state, debug)
-                self._attributes.update(op.state_attributes)
+                attrs.update(op.state_attributes)
             self._logger.info("Updating properties...")
             for prop in self._properties.values():
                 prop.update_state(device_state, debug)
-                self._attributes.update(prop.state_attributes)
+                attrs.update(prop.state_attributes)
+            self._attributes = attrs
 
     def set_property(self, property_name, new_value):
         print("SETTING UP property {} to {}".format(property_name, new_value))
