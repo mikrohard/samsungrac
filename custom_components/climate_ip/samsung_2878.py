@@ -12,6 +12,8 @@ import ssl
 import traceback
 import re
 import os
+import threading
+import time
 
 CONNECTION_TYPE_S2878 = 'samsung_2878'
 
@@ -28,6 +30,10 @@ class connection_config():
         self.duid = duid
         self.cert = cert
         self.socket = None
+        # Shared by every connection copy (see create_updated) so state polls
+        # and commands from different executor threads never interleave on
+        # the same socket.
+        self.lock = threading.RLock()
 
 @register_connection
 class ConnectionSamsung2878(Connection):
@@ -37,7 +43,9 @@ class ConnectionSamsung2878(Connection):
         self._connection_init_template = None
         self._cfg = connection_config(None, None, None, None, None)
         self._device_status = {}
-        self._socket_timeout = 1 # in seconds
+        self._socket_timeout = 1 # in seconds, wait for more data in select()
+        self._io_timeout = 10 # in seconds, max time for connect/handshake/send/recv
+        self._max_response_time = 30 # in seconds, cap for reading one response burst
         self.update_configuration_from_hass(hass_config)
         self._power_template = None
 
@@ -167,8 +175,12 @@ class ConnectionSamsung2878(Connection):
         self._device_status = device_status
 
     def handle_socket_response(self, sslSocket):
+        deadline = time.monotonic() + self._max_response_time
         reply = self.read_line_from_socket(sslSocket)
         while reply:
+            if time.monotonic() > deadline:
+                self.logger.warning("Device kept sending data for over {}s, stopping read".format(self._max_response_time))
+                break
             if reply.find('Update Type="InvalidateAccount"') != -1:
                 self.handle_response_invalidate_account(sslSocket, reply)
             elif reply.find('Response Type="AuthToken" Status="Okay"') != -1:
@@ -226,14 +238,23 @@ class ConnectionSamsung2878(Connection):
         else:
             self.logger.info("Cert is empty, skipping verification")
         self.logger.info("Wrapping socket")
-        sslSocket = sslContext.wrap_socket(socket(AF_INET, SOCK_STREAM), server_hostname = cfg.host)
+        rawSocket = socket(AF_INET, SOCK_STREAM)
+        # Without a timeout connect()/TLS handshake/sendall() can block for
+        # minutes (or forever) when the device is unreachable or half-dead.
+        rawSocket.settimeout(self._io_timeout)
+        sslSocket = sslContext.wrap_socket(rawSocket, server_hostname = cfg.host)
         self.logger.info("Socket wrapped: {}".format(True if sslSocket is not None else False))
 
         if sslSocket is not None:
             self.logger.info("Connecting with {}:{}".format(cfg.host, cfg.port))
-            sslSocket.connect((cfg.host, cfg.port))
-            #sslSocket.setblocking(0)
-            self.handle_socket_response(sslSocket)
+            try:
+                sslSocket.connect((cfg.host, cfg.port))
+                self.handle_socket_response(sslSocket)
+            except Exception:
+                sslSocket.close()
+                if cfg.socket is sslSocket:
+                    cfg.socket = None
+                raise
         else:
             self.logger.info("Wrapping socket failed")
 
@@ -249,6 +270,10 @@ class ConnectionSamsung2878(Connection):
         return sslSocket
 
     def execute(self, template, v, device_state):
+        with self._cfg.lock:
+            return self._execute_locked(template, v, device_state)
+
+    def _execute_locked(self, template, v, device_state):
         params = self._params
         params.update({ 'value' : v })
         params.update({ 'device_state' : device_state })

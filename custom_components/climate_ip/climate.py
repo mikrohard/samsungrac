@@ -92,13 +92,16 @@ async def async_setup_platform(hass, config, async_add_entities, discovery_info=
     _LOGGER.info("climate_ip: async setup platform")
 
     try:
-        device_controller = create_controller(config.get(CONF_CONTROLLER), config, _LOGGER)
+        # Controller initialization reads files and talks to the device over
+        # blocking sockets, so it must not run inside the event loop.
+        device_controller = await hass.async_add_executor_job(
+            create_controller, config.get(CONF_CONTROLLER), config, _LOGGER)
     except:
         _LOGGER.error("climate_ip: error while creating controller!")
         raise
 
     if device_controller is None:
-        return PlatformNotReady
+        raise PlatformNotReady
 
     async_add_entities([ClimateIP(device_controller, config)], True)
 
@@ -203,7 +206,8 @@ class ClimateIP(ClimateEntity):
     @property
     def state_attributes(self):
         _LOGGER.info("state_attributes")
-        attrs = self.rac.state_attributes
+        # Copy: the controller rebuilds this dict from an executor thread.
+        attrs = dict(self.rac.state_attributes)
         attrs.update(super(ClimateIP, self).state_attributes)
         if self._name is not None:
             attrs[ATTR_NAME] = self._name
@@ -212,7 +216,9 @@ class ClimateIP(ClimateEntity):
     async def async_update(self):
         #time.sleep(self._update_delay)
         _LOGGER.info("async_update")
-        self.rac.update_state()
+        # update_state() does blocking socket/HTTP I/O; run it in the executor
+        # so a slow or unreachable device can never freeze Home Assistant.
+        await self.hass.async_add_executor_job(self.rac.update_state)
 
     @property
     def temperature_unit(self):
@@ -342,7 +348,7 @@ class ClimateIP(ClimateEntity):
         self.schedule_update_ha_state(True)
 
     def async_set_custom_operation(self, **kwargs):
-        return self.hass.async_add_job(
+        return self.hass.async_add_executor_job(
             ft.partial(self.set_custom_operation, **kwargs))
 
     async def async_added_to_hass(self):
