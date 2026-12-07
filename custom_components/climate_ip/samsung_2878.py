@@ -18,6 +18,14 @@ import time
 CONNECTION_TYPE_S2878 = 'samsung_2878'
 
 CONF_DUID = 'duid'
+
+# Errors meaning the device dropped an idle connection. On a reused socket
+# these are expected (the AC closes idle connections), so we reconnect and
+# retry quietly instead of logging an error.
+STALE_CONNECTION_ERRORS = (
+    ssl.SSLEOFError, ssl.SSLZeroReturnError,
+    ConnectionResetError, ConnectionAbortedError, BrokenPipeError,
+)
 CONST_STATUS_OK_STR = 'Status="Okay"'
 
 xml_test = '<?xml version="1.0" encoding="utf-8" ?><Response Type="DeviceState" Status="Okay"><DeviceState><Device DUID="XXXXXXX" GroupID="AC" ModelID="AC" ><Attr ID="AC_FUN_ENABLE" Type="RW" Value="Enable"/><Attr ID="AC_FUN_TEMPNOW" Type="R" Value="79"/><Attr ID="AC_FUN_TEMPSET" Type="RW" Value="24"/><Attr ID="AC_FUN_POWER" Type="RW" Value="On"/><Attr ID="AC_FUN_OPMODE" Type="RW" Value="Cool"/><Attr ID="AC_FUN_WINDLEVEL" Type="RW" Value="Auto"/><Attr ID="AC_FUN_ERROR" Type="R" Value="30303030"/><Attr ID="AC_ADD_STARTWPS" Type="RW" Value="0"/><Attr ID="AC_ADD_APMODE_END" Type="W" Value="0"/></Device></DeviceState></Response>'
@@ -132,7 +140,16 @@ class ConnectionSamsung2878(Connection):
         ready = select.select([sslSocket], [], [], self._socket_timeout)
         self.logger.info("Reading data from socket...")
         if ready and ready[0]:
-            reply = sslSocket.recv(4096).decode("utf-8")
+            data = sslSocket.recv(4096)
+            if not data:
+                # Readable but empty: the device closed the connection.
+                # Drop it so the next command opens a fresh one.
+                self.logger.info("Connection closed by device")
+                sslSocket.close()
+                if self._cfg.socket is sslSocket:
+                    self._cfg.socket = None
+                return None
+            reply = data.decode("utf-8")
             self.logger.info("Response: {}".format(reply))
         else:
             self.logger.info("Timed out, no data to read")
@@ -196,6 +213,7 @@ class ConnectionSamsung2878(Connection):
     def send_socket_command(self, command, retries = 1):
         sslSocket = None
         command_sent = False
+        reused = self._cfg.socket is not None
         try:
             self.logger.info("Getting socket connection")
             sslSocket = self.socket
@@ -210,7 +228,19 @@ class ConnectionSamsung2878(Connection):
             if sslSocket:
                 self.handle_socket_response(sslSocket)
             self.logger.info("Handling finished")
-        except:
+        except STALE_CONNECTION_ERRORS as e:
+            if sslSocket is not None:
+                sslSocket.close()
+                self._cfg.socket = None
+            if reused and retries > 0:
+                # Idle connection was dropped by the device: resend on a new
+                # one. Commands carry absolute values, so resending is safe.
+                self.logger.info("Connection was closed by device ({}), reconnecting".format(e))
+                command_sent = False
+            else:
+                self.logger.error('Sending command failed: {}'.format(e))
+                self.logger.error(traceback.format_exc())
+        except Exception:
             self.logger.error('Sending command failed')
             if sslSocket is not None:
                 sslSocket.close()
